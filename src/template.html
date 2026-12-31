@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Satire Studios</title>
+<meta name="description" content="Make full songs from a sentence, right in your browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23a988ff'/%3E%3Cpath d='M8 13v6M13 8v16M19 11v10M24 14v4' stroke='%23130f1c' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>/*CSS*/</style>
+</head>
+<body>
+<header>
+  <h1><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 13v6M12 6v20M20 10v12M27 14v4"/></svg>Satire Studios</h1>
+  <p>Make full songs from a sentence.</p>
+</header>
+<main>
+  <form id="form" autocomplete="off">
+    <fieldset class="modes">
+      <legend class="sr">How to make the song</legend>
+      <label><input type="radio" name="mode" value="instant" checked><span><b>Instant</b>Real instruments, no singing</span></label>
+      <label><input type="radio" name="mode" value="ai"><span><b>AI</b>Real vocals, big download</span></label>
+      <label><input type="radio" name="mode" value="remix"><span><b>Remix</b>Change a song you have</span></label>
+    </fieldset>
+    <p id="modeNote" class="note" hidden></p>
+
+    <div id="remixBox" class="stack" hidden>
+      <div id="drop">
+        <input type="file" id="file" class="sr" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac">
+        <label for="file" class="button">Choose a song</label>
+        <p id="sourceName">Drop an MP3 here, or press Remix on one of your songs.</p>
+      </div>
+      <label id="rightsRow" class="check" hidden><input type="checkbox" id="rights"><span>This is my song, or I have permission to change it and use the singer's voice.</span></label>
+      <fieldset><legend class="field">What to change</legend><div class="chips" id="kinds"></div></fieldset>
+      <p id="kindNote" class="note"></p>
+      <fieldset id="effectsBox"><legend class="field">Effect</legend><div class="chips" id="effects"></div></fieldset>
+      <div id="partBox" class="sliders" hidden>
+        <label for="from">Start <output id="fromOut"></output></label>
+        <input type="range" id="from" min="0" step="0.5" value="0">
+        <label for="to">End <output id="toOut"></output></label>
+        <input type="range" id="to" min="0" step="0.5" value="0">
+        <div><button type="button" class="text" id="listen">Listen to this part</button></div>
+      </div>
+    </div>
+
+    <div id="describeBox"><label class="field" for="description" id="describeLabel">Describe your song</label>
+    <textarea id="description" rows="3" maxlength="500" placeholder="A road trip song with big drums and a warm guitar"></textarea></div>
+
+    <fieldset id="genreBox"><legend class="field">Genre</legend><div class="chips" id="genres"></div></fieldset>
+    <fieldset id="moodBox"><legend class="field">Mood</legend><div class="chips" id="moods"></div></fieldset>
+
+    <div id="lyricsBox" hidden>
+      <div class="split">
+        <label class="field" for="lyrics" id="lyricsLabel">Lyrics</label>
+        <label class="switch" id="instrumentalRow"><input type="checkbox" id="instrumental"><span></span>Instrumental</label>
+      </div>
+      <div id="lyricsEditor">
+        <fieldset class="singer"><legend>Singer</legend><div class="chips small" id="singer"></div></fieldset>
+        <fieldset class="singer"><legend>Voice</legend><div class="chips small" id="voice"></div></fieldset>
+        <textarea id="lyrics" rows="9" maxlength="4000" placeholder="[Verse]&#10;Write your first lines here&#10;&#10;[Chorus]&#10;Then the part everyone sings"></textarea>
+        <div class="chips small" id="sections" aria-label="Add a section"></div>
+        <p class="note tip">Lines of 6 to 10 syllables sing best. Put backing vocals in (parentheses).</p>
+      </div>
+    </div>
+
+    <div id="keepBox" class="sliders" hidden>
+      <label for="keep">Stay close to the original <output id="keepOut"></output></label>
+      <input type="range" id="keep" min="10" max="100" step="5" value="70">
+    </div>
+
+    <div class="sliders" id="lengthBox">
+      <label for="seconds">Length <output id="secondsOut"></output></label>
+      <input type="range" id="seconds" min="10" max="180" step="5" value="45">
+      <label for="tempo">Tempo <output id="tempoOut"></output></label>
+      <input type="range" id="tempo" min="55" max="180" step="1" value="55">
+    </div>
+
+    <div id="working" hidden>
+      <div class="split"><span id="stage" role="status"></span><button type="button" class="text" id="cancel">Cancel</button></div>
+      <div class="bar"><i id="fill"></i></div>
+      <p id="download" class="note" hidden></p>
+    </div>
+    <p id="error" role="alert" hidden></p>
+    <button id="make" type="button">Make song</button>
+  </form>
+
+  <section id="library" aria-labelledby="libTitle">
+    <h2 id="libTitle">Your songs</h2>
+    <div id="empty"><p>Nothing here yet.</p><p>Describe a song, or start from one of these.</p><div class="starters" id="starters"></div></div>
+    <ol id="songs"></ol>
+  </section>
+</main>
+
+<div id="player" hidden>
+  <button type="button" id="play" aria-label="Play"></button>
+  <div class="now"><strong id="nowTitle"></strong><span id="nowTime"></span></div>
+  <div class="wave"><canvas id="wave"></canvas><input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position in song"></div>
+  <div class="saves"><button type="button" id="mp3" class="button">Download MP3</button><button type="button" id="wav" class="text">WAV</button></div>
+</div>
+
+<footer>
+  <p>A remix of <a href="https://github.com/ace-step/ACE-Step-1.5">ACE-Step 1.5</a>, running on <a href="https://github.com/zeon-net/ACE-Step-1.5-WebGPU">ACE-Step WebGPU</a> by zeon-net. Not the official ACE-Step app.</p>
+  <p>Songs stay in this browser. Download the ones you want to keep.</p>
+  <p>Instant mode plays recordings by Alexander Holm (piano), Simone Piervergili (drums) and the <a href="https://github.com/nbrosowsky/tonejs-instruments">tonejs-instruments</a> library (everything else), <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a> and CC0. Trimmed and level-matched. MP3s are made with <a href="https://www.npmjs.com/package/@breezystack/lamejs">lamejs</a>.</p>
+</footer>
+<script type="application/json" id="sounds">/*SOUNDS*/</script>
+<script type="module">/*JS*/</script>
+</body>
+</html>

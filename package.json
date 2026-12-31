@@ -1,0 +1,19 @@
+{
+  "name": "satire-studios",
+  "version": "0.1.0",
+  "description": "Make full songs from a sentence, in your browser.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@fontsource-variable/familjen-grotesk": "^6.0.2",
+    "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
+    "@zeon.net/ace-step-webgpu": "^0.1.0"
+  },
+  "type": "module",
+  "private": true
+}
