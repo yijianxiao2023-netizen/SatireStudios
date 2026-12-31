@@ -5,7 +5,7 @@ Make full songs from a sentence, right in your browser. A remix of [ACE-Step 1.5
 - **Instant mode** writes an instrumental and performs it with recordings of real instruments (Electronic uses synths). Works on any computer.
 - **AI mode** makes songs with vocals from your lyrics, in many languages (say "in Japanese" in the description). Needs Chrome or Edge, a good graphics chip, and about 8 GB of free space for the model.
 
-**Remix mode** changes a song you upload: new words for one part, a new style (both use the AI model), or quick effects that work anywhere. Only remix songs and voices you have permission to use.
+**Remix mode** changes a song you upload: new lyrics for the whole song, a new style, or a fix to one part (these use the AI model), or quick effects that work anywhere. Only remix songs and voices you have permission to use.
 
 No account, server or API key. Songs and the model are stored in your browser.
 

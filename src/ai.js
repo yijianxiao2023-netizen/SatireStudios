@@ -1,5 +1,5 @@
 import { AceStepWebGpu, requestAceDevice, inspectWebGpuSupport, PINNED_TURBO_REVISION } from "@zeon.net/ace-step-webgpu";
-import { huggingFaceSource } from "@zeon.net/ace-step-webgpu/core";
+import { huggingFaceSource, turboSchedule } from "@zeon.net/ace-step-webgpu/core";
 
 // ACE-Step 1.5 Turbo (4.8 GB) + Qwen3 text encoder (1.2 GB) + audio decoder.
 export const MODEL_GB = 6.3;
@@ -260,19 +260,36 @@ function friendly(error, current) {
   return new Error(`The AI stopped with an error: ${error?.message ?? error}`);
 }
 
+const speed = (song) => (song.fast ? { schedule: turboSchedule({ inferSteps: 4 }) } : {});
+
 /** Resolves to { pcm (planar stereo), sampleRate, seed }. */
-export const generate = (song, tools) => run(tools, (engine, common) => engine.generate({
+export const generate = (song, tools) => run(song, tools, (engine, common) => engine.generate({
   prompt: song.prompt,
   lyrics: song.instrumental ? "[Instrumental]" : song.lyrics,
   durationSeconds: song.seconds,
   language: song.languageCode,
   seed: song.seed,
+  ...speed(song),
   ...(song.bpm ? { bpm: song.bpm } : {}),
   ...common,
 }));
 
 const FRAME = 1920; // samples per model frame at 48 kHz
 const CONTEXT = 8; // seconds of the real song the AI hears on each side
+
+/** The part of a song the model can read. Kept, so changing the words again skips this step. */
+const heard = new WeakMap();
+async function listen(engine, source, part, start, { signal, onStatus }) {
+  if (!heard.has(source)) heard.set(source, new Map());
+  const kept = heard.get(source);
+  const key = `${start}+${part.length}`;
+  if (!kept.has(key)) {
+    const step = (done, total) => onStatus({ stage: `Listening to the original, piece ${done + 1} of ${total}`, fraction: 0.01 + 0.19 * (done / total) });
+    onStatus({ stage: "Listening to the original", fraction: 0.01 });
+    kept.set(key, await engine.encodeAudio(part, { sampleRate: 48000, channels: 2, isPlanar: true, signal, onProgress: step }));
+  }
+  return kept.get(key);
+}
 
 /**
  * New words for one part of a song. The AI rewrites the part while hearing the
@@ -289,12 +306,13 @@ export async function newWords(song, source, tools) {
   part.set(source.subarray(n + start, n + start + size), size);
   const from = song.from - start / 48000;
   const to = Math.min(song.to - start / 48000, size / 48000);
-  const out = await run(tools, (engine, common) => { tools.onStatus({ stage: "Listening to the original", fraction: 0.01 }); return engine.repaintAudio({
-    audio: part, sampleRate: 48000, channels: 2,
+  const out = await run(song, tools, async (engine, common) => engine.repaint({
+    sourceLatents: await listen(engine, source, part, start, tools),
+    sourcePcm: part,
     prompt: song.prompt, lyrics: song.lyrics, language: song.languageCode, seed: song.seed,
     startSeconds: from, endSeconds: to, repaintMode: "balanced",
-    ...common,
-  }); });
+    ...speed(song), ...common,
+  }));
   const pcm = source.slice();
   const m = out.pcm.length / 2;
   const fade = 2400;
@@ -308,26 +326,25 @@ export async function newWords(song, source, tools) {
   return { ...out, pcm };
 }
 
-/** Plays part of a song again in a new style. Resolves to just that part. */
-export function newStyle(song, source, tools) {
+/** Performs a song again with new lyrics, a new style or both, in one pass. */
+export function perform(song, source, tools) {
   const n = source.length / 2;
   const start = Math.floor(song.from * 48000);
   const size = Math.floor((Math.min(n, song.to * 48000) - start) / FRAME) * FRAME;
   const part = new Float32Array(size * 2);
   part.set(source.subarray(start, start + size), 0);
   part.set(source.subarray(n + start, n + start + size), size);
-  return run(tools, async (engine, common) => {
-    tools.onStatus({ stage: "Listening to the original", fraction: 0.01 });
-    const sourceLatents = await engine.encodeAudio(part, { sampleRate: 48000, channels: 2, isPlanar: true, signal: tools.signal });
-    return engine.cover({
-      prompt: song.prompt, lyrics: song.instrumental ? "[Instrumental]" : song.lyrics, language: song.languageCode, seed: song.seed,
-      sourceLatents, audioCoverStrength: song.keep / 100,
-      ...common,
-    });
-  });
+  return run(song, tools, async (engine, common) => engine.cover({
+    sourceLatents: await listen(engine, source, part, start, tools),
+    prompt: song.prompt, lyrics: song.instrumental ? "[Instrumental]" : song.lyrics, language: song.languageCode, seed: song.seed,
+    audioCoverStrength: song.keep / 100,
+    ...speed(song), ...common,
+  }));
 }
 
-async function run({ signal, onStatus }, work) {
+async function run(song, { signal, onStatus }, work) {
+  const steps = song.fast ? 4 : 8;
+  const base = song.mode === "remix" ? 0.2 : 0.02;
   onBytes = downloadMeter(onStatus);
   let current;
   try {
@@ -338,12 +355,12 @@ async function run({ signal, onStatus }, work) {
     const result = await work(current.engine, {
       signal,
       onProgress: (stage, done, total) => {
-        if (stage === "cover-hints") onStatus({ stage: "Learning the tune", fraction: 0.04 });
-        if (stage === "conditioning") onStatus({ stage: "Reading your description", fraction: 0.02 });
+        if (stage === "cover-hints") onStatus({ stage: "Learning the tune", fraction: base + 0.02 });
+        if (stage === "conditioning") onStatus({ stage: "Reading your description", fraction: base });
         else if (stage.startsWith("dit.step.")) {
           const step = Number(stage.split(".")[2]);
-          onStatus({ stage: `Making the music, step ${step} of 8`, fraction: 0.05 + 0.85 * ((step - 1 + done / total) / 8) });
-        } else if (stage === "vae") onStatus({ stage: "Turning it into sound", fraction: 0.93 });
+          onStatus({ stage: `Making the music, step ${step} of ${steps}`, fraction: base + 0.04 + (0.78 - base) * ((step - 1 + done / total) / steps) });
+        } else if (stage === "vae") onStatus({ stage: "Turning it into sound", fraction: 0.82 + 0.16 * (done / total) });
       },
     });
     signal.throwIfAborted();

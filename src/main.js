@@ -80,8 +80,9 @@ const checkAi = () => ai.checkSupport().catch(() => ({ ok: false, reason: "This 
 
 // ---- Remix ----
 const KINDS = {
-  "New words": { max: 60, note: "Rewrites one part, up to a minute, and keeps the rest. The AI hears the singer on both sides, so the new voice should be close, but it may not match exactly." },
-  "New style": { max: 120, note: "Plays up to two minutes of the song again in a new style. The voice will change more here." },
+  "New lyrics": { max: 360, note: "Sings the whole song again with your words. It keeps the tune and timing. The singer should sound similar, but may not match exactly." },
+  "New style": { max: 360, note: "Plays the song again in a different style. The voice will change more here." },
+  "Fix one part": { max: 60, first: 10, note: "Changes the words in one part and keeps the rest exactly as it is. Best for matching the voice, because the AI hears the singer on both sides." },
   "Quick effect": { max: Infinity, note: "Works on any computer, with no download." },
 };
 let source = null; // { name, blob, pcm (planar 48 kHz stereo), seconds, mine }
@@ -99,7 +100,7 @@ function pickOne(id, name, values) {
 }
 pickOne("kinds", "kind", Object.keys(KINDS));
 pickOne("effects", "effect", Object.keys(EFFECTS));
-choose("kinds", "Quick effect");
+pickOne("speed", "speed", ["Fast", "Best"]);
 const kind = () => chosen("kinds");
 
 function fitPart(moved) {
@@ -113,6 +114,14 @@ function fitPart(moved) {
   if (a < 0) { a = 0; b = Math.max(b, shortest); }
   if (b > Number(to.max)) { b = Number(to.max); a = Math.min(a, Math.max(0, b - shortest)); }
   from.value = a; to.value = b;
+}
+/** A sensible part to begin with: the whole song, or a short piece for a fix. */
+function resetPart() {
+  if (!source) return;
+  $("from").max = $("to").max = Math.floor(source.seconds * 2) / 2;
+  $("from").value = 0;
+  $("to").value = Math.min(Number($("to").max), KINDS[kind()].first ?? KINDS[kind()].max);
+  fitPart();
 }
 function stopPreview() { clearTimeout(previewTimer); preview.pause(); $("listen").textContent = "Listen to this part"; }
 
@@ -133,9 +142,7 @@ async function openSource(blob, name, mine) {
     source = { name, blob, pcm, seconds: audioBuffer.duration, mine };
     preview.clear();
     $("rights").checked = false;
-    $("from").max = $("to").max = Math.floor(source.seconds * 2) / 2;
-    $("from").value = 0; $("to").value = $("to").max;
-    fitPart();
+    resetPart();
     refresh();
     return true;
   } catch (error) {
@@ -156,8 +163,7 @@ for (const e of ["dragover", "dragleave", "drop"]) $("drop").addEventListener(e,
 });
 for (const id of ["from", "to"]) $(id).addEventListener("input", () => { stopPreview(); fitPart(id); refresh(); });
 for (const o of $("kinds").querySelectorAll("input")) o.addEventListener("change", () => {
-  if (source && kind() === "Quick effect") { $("from").value = 0; $("to").value = $("to").max; }
-  fitPart(); refresh();
+  resetPart(); refresh();
 });
 $("listen").addEventListener("click", async () => {
   if (!preview.paused) { stopPreview(); return; }
@@ -170,25 +176,28 @@ $("listen").addEventListener("click", async () => {
     previewTimer = setTimeout(stopPreview, (Number($("to").value) - Number($("from").value)) * 1000);
   } catch { showError("This part couldn't be played."); }
 });
-const makeRemix = (song, tools) => (song.kind === "Quick effect" ? applyEffect : song.kind === "New words" ? ai.newWords : ai.newStyle)(song, source.pcm, tools);
+const makeRemix = (song, tools) => (song.kind === "Quick effect" ? applyEffect : song.kind === "Fix one part" ? ai.newWords : ai.perform)(song, source.pcm, tools);
 
 function refresh() {
   const isRemix = mode() === "remix";
-  const words = isRemix && kind() === "New words";
+  const part = isRemix && kind() === "Fix one part";
+  const lyricsOnly = isRemix && kind() === "New lyrics";
+  const words = part || lyricsOnly;
   const effect = isRemix && kind() === "Quick effect";
   const isAi = mode() === "ai" || (isRemix && !effect);
   $("remixBox").hidden = !isRemix;
   $("describeBox").hidden = $("genreBox").hidden = $("moodBox").hidden = effect;
   $("effectsBox").hidden = !effect;
-  $("keepBox").hidden = !(isRemix && kind() === "New style");
+  $("keepBox").hidden = !(isRemix && (kind() === "New style" || lyricsOnly));
+  $("speedBox").hidden = !isAi;
   $("keepOut").textContent = `${$("keep").value}%`;
   $("lengthBox").hidden = isRemix;
-  $("partBox").hidden = !(isRemix && source);
+  $("partBox").hidden = !(isRemix && source) || lyricsOnly;
   $("rightsRow").hidden = !(source && !source.mine);
   $("kindNote").textContent = KINDS[kind()].note;
   $("instrumentalRow").hidden = words;
-  $("describeLabel").textContent = words ? "Describe how the song sounds now" : isRemix ? "Describe the new style" : "Describe your song";
-  $("lyricsLabel").textContent = words ? "New words for this part" : "Lyrics";
+  $("describeLabel").textContent = words ? "Describe how the song sounds now (optional)" : isRemix ? "Describe the new style" : "Describe your song";
+  $("lyricsLabel").textContent = part ? "New words for this part" : lyricsOnly ? "Your new lyrics for the whole song" : "Lyrics";
   if (source) $("sourceName").textContent = `${source.name} (${clock(source.seconds)})`;
   else if (!$("sourceName").textContent.startsWith("Opening")) $("sourceName").textContent = "Drop an MP3 here, or press Remix on one of your songs.";
   const exact = (v) => `${Math.floor(v / 60)}:${(v % 60).toFixed(1).padStart(4, "0")}`;
@@ -221,15 +230,19 @@ function refresh() {
   }
   note.classList.toggle("blocked", isAi && !support.ok && !support.checking);
   $("make").disabled = Boolean(job);
-  $("make").textContent = job ? "Making your song..." : isAi && support.ok && !ready ? `Download model and ${isRemix ? "remix" : "make song"}` : isRemix ? "Make remix" : "Make song";
+  $("make").textContent = job ? (isRemix ? "Making your remix..." : "Making your song...") : isAi && support.ok && !ready ? `Download model and ${isRemix ? "remix" : "make song"}` : isRemix ? "Make remix" : "Make song";
 }
 for (const r of document.querySelectorAll("[name=mode]")) r.addEventListener("change", () => {
   remember("satire.mode", mode());
   stopPreview();
   if (mode() === "ai" && Number($("seconds").value) > 60) $("seconds").value = 30;
+  if (!speedPicked) choose("speed", mode() === "ai" ? "Best" : "Fast");
   refresh();
 });
 for (const id of ["description", "lyrics", "language", "instrumental", "seconds", "tempo", "keep"]) $(id).addEventListener("input", refresh);
+
+let speedPicked = false;
+for (const o of $("speed").querySelectorAll("input")) o.addEventListener("change", () => { speedPicked = true; });
 
 function confirmTwice(button, question, action) {
   const label = button.textContent;
@@ -247,7 +260,7 @@ function readForm() {
   return {
     mode: mode(), description: $("description").value.trim(), genre: chosen("genres"), mood: chosen("moods"),
     singer: chosen("singer"), voice: chosen("voice"), language: $("language").value, lyrics: $("lyrics").value.trim(), instrumental: $("instrumental").checked,
-    kind: kind(), effect: chosen("effects"), keep: Number($("keep").value), from: Number($("from").value), to: Number($("to").value),
+    fast: chosen("speed") === "Fast", kind: kind(), effect: chosen("effects"), keep: Number($("keep").value), from: Number($("from").value), to: Number($("to").value),
     seconds: Number($("seconds").value), bpm: tempo === 55 ? 0 : tempo,
   };
 }
@@ -255,7 +268,7 @@ async function fillForm(s) {
   $("description").value = s.description; $("lyrics").value = s.lyrics; $("language").value = s.language ?? "";
   $("instrumental").checked = s.instrumental; $("seconds").value = s.seconds; $("tempo").value = s.bpm || 55;
   choose("genres", s.genre); choose("moods", s.mood); choose("singer", s.singer); choose("voice", s.voice);
-  if (s.kind) { choose("kinds", s.kind); choose("effects", s.effect); $("keep").value = s.keep; }
+  if (s.kind) { choose("kinds", KINDS[s.kind] ? s.kind : "Fix one part"); choose("effects", s.effect); $("keep").value = s.keep; }
   setMode(s.mode);
   if (s.mode === "remix") {
     if (!(await openSource(s.source.blob, s.source.name, true))) return false;
@@ -289,9 +302,11 @@ async function make(settings) {
   showError("");
   const isRemix = settings.mode === "remix";
   const usesAi = settings.mode === "ai" || (isRemix && settings.kind !== "Quick effect");
-  const words = isRemix && settings.kind === "New words";
+  const part = isRemix && settings.kind === "Fix one part";
+  const words = part || (isRemix && settings.kind === "New lyrics");
   if (words) settings.instrumental = false;
   if (isRemix && !source) { showError("Choose a song to remix first."); return; }
+  if (isRemix && usesAi && settings.kind === "New lyrics" && source.seconds > 361) { showError("New lyrics works on songs up to 6 minutes. This one is longer."); return; }
   if (isRemix && !source.mine && !$("rights").checked) { showError("Check the box to confirm you're allowed to remix this song."); $("rights").focus(); return; }
   if (usesAi && !support.ok) {
     support = await checkAi();
@@ -300,9 +315,9 @@ async function make(settings) {
   }
   const language = songLanguage();
   if (usesAi && !settings.instrumental && !settings.lyrics) {
-    showError(words ? "Write the new words for this part." : "Write some lyrics first, or turn on Instrumental."); $("lyrics").focus(); return;
+    showError(words ? (part ? "Write the new words for this part." : "Write your new lyrics first.") : "Write some lyrics first, or turn on Instrumental."); $("lyrics").focus(); return;
   }
-  if (usesAi && !settings.description && !settings.genre && !settings.mood) {
+  if (usesAi && !words && !settings.description && !settings.genre && !settings.mood) {
     showError("Describe your song, or pick a genre or mood."); $("description").focus(); return;
   }
   stopPreview();
