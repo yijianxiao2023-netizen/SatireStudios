@@ -44,6 +44,8 @@ textarea:focus{border-color:var(--accent);outline:none}
 #drop .button{cursor:pointer}#file:focus-visible+.button{outline:2px solid var(--accent);outline-offset:2px}
 #sourceName{margin:0;color:var(--dim);font-size:.93rem;overflow-wrap:anywhere}
 .check{display:flex;gap:10px;font-size:.93rem;cursor:pointer}.check input{accent-color:var(--accent);width:18px;height:18px;margin:2px 0 0;flex:none}
+.words{margin:4px 0 10px;flex-wrap:wrap}.words .button{padding:7px 12px;font-size:.93rem;cursor:pointer}.pick{color:var(--dim);font-size:.93rem;display:flex;align-items:center;gap:8px}
+select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-width:180px}
 .singer{margin-bottom:10px}.singer legend{padding:0;color:var(--dim);font-size:.93rem}.singer .chips{margin-top:5px}.tip{margin-top:10px}
 .split{display:flex;justify-content:space-between;align-items:center;gap:12px}
 .switch{display:flex;align-items:center;gap:8px;font-size:.93rem;cursor:pointer;margin-bottom:8px}

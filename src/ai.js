@@ -152,6 +152,7 @@ export const generate = (song, tools) => run(tools, (engine, common) => engine.g
   prompt: song.prompt,
   lyrics: song.instrumental ? "[Instrumental]" : song.lyrics,
   durationSeconds: song.seconds,
+  language: song.languageCode,
   seed: song.seed,
   ...(song.bpm ? { bpm: song.bpm } : {}),
   ...common,
@@ -177,7 +178,7 @@ export async function newWords(song, source, tools) {
   const to = Math.min(song.to - start / 48000, size / 48000);
   const out = await run(tools, (engine, common) => engine.repaintAudio({
     audio: part, sampleRate: 48000, channels: 2,
-    prompt: song.prompt, lyrics: song.lyrics, seed: song.seed,
+    prompt: song.prompt, lyrics: song.lyrics, language: song.languageCode, seed: song.seed,
     startSeconds: from, endSeconds: to, repaintMode: "balanced",
     ...common,
   }));
@@ -206,7 +207,7 @@ export function newStyle(song, source, tools) {
     tools.onStatus({ stage: "Listening to the original", fraction: 0.01 });
     const sourceLatents = await engine.encodeAudio(part, { sampleRate: 48000, channels: 2, isPlanar: true, signal: tools.signal });
     return engine.cover({
-      prompt: song.prompt, lyrics: song.instrumental ? "[Instrumental]" : song.lyrics, seed: song.seed,
+      prompt: song.prompt, lyrics: song.instrumental ? "[Instrumental]" : song.lyrics, language: song.languageCode, seed: song.seed,
       sourceLatents, audioCoverStrength: song.keep / 100,
       ...common,
     });

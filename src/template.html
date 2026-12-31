@@ -56,7 +56,11 @@
       <div id="lyricsEditor">
         <fieldset class="singer"><legend>Singer</legend><div class="chips small" id="singer"></div></fieldset>
         <fieldset class="singer"><legend>Voice</legend><div class="chips small" id="voice"></div></fieldset>
-        <textarea id="lyrics" rows="9" maxlength="4000" placeholder="[Verse]&#10;Write your first lines here&#10;&#10;[Chorus]&#10;Then the part everyone sings"></textarea>
+        <div class="split words">
+          <label class="pick" for="language">Language <select id="language"></select></label>
+          <button type="button" class="button" id="write">Write lyrics for me</button>
+        </div>
+        <textarea id="lyrics" rows="9" maxlength="4000" placeholder="Leave this empty and the AI writes the lyrics, or write your own:&#10;&#10;[Verse]&#10;Your first lines&#10;&#10;[Chorus]&#10;The part everyone sings"></textarea>
         <div class="chips small" id="sections" aria-label="Add a section"></div>
         <p class="note tip">Lines of 6 to 10 syllables sing best. Put backing vocals in (parentheses).</p>
       </div>
