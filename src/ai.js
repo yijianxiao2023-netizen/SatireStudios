@@ -40,34 +40,47 @@ export async function checkSupport() {
   return { ok: true };
 }
 
+const BLOCK = 8 * 1024 * 1024;
+const AHEAD = 6; // pieces downloaded at the same time
+const STALL = 25000; // give up on a piece after this long with no data, then retry it
+
 /**
  * Reads the model through the browser's Cache Storage.
  *
- * The engine re-reads the 4.8 GB music model on every step. If a save fails
- * and we carried on, each step would download it all again, so a failed save
- * stops the song instead.
+ * Big reads are split into 8 MB pieces that download several at a time. The
+ * engine re-reads the 4.8 GB music model on every step. If a save fails and we
+ * carried on, each step would download it all again, so a failed save stops
+ * the song instead.
  */
 class StoredSource {
   constructor(base, onBytes) {
     this.base = base;
     this.id = base.id;
     this.onBytes = onBytes;
+    this.busy = new Map();
+    this.sizes = new Map();
   }
-  async #cached(key, load) {
+  #url(key) { return `https://model.invalid/${encodeURIComponent(this.id)}/${encodeURIComponent(key)}`; }
+  async #save(key, data) {
     const cache = await caches.open(CACHE_NAME);
-    const url = `https://model.invalid/${encodeURIComponent(this.id)}/${encodeURIComponent(key)}`;
-    const hit = await cache.match(url);
-    if (hit) return hit.arrayBuffer();
-    const data = await load();
     try {
-      await cache.put(url, new Response(data));
+      await cache.put(this.#url(key), new Response(data));
     } catch (cause) {
       const error = new Error("storage-full", { cause });
       error.name = "StorageFullError";
       throw error;
     }
     writeBytes(readBytes() + data.byteLength);
-    this.onBytes(readBytes());
+  }
+  async #saved(key) {
+    const hit = await (await caches.open(CACHE_NAME)).match(this.#url(key));
+    return hit?.arrayBuffer();
+  }
+  async #cached(key, load) {
+    const hit = await this.#saved(key);
+    if (hit) return hit;
+    const data = await load();
+    await this.#save(key, data);
     return data;
   }
   async #retry(load, signal) {
@@ -75,11 +88,70 @@ class StoredSource {
       try {
         return await load();
       } catch (error) {
-        if (signal?.aborted || attempt >= 4 || error?.status === 404 || error?.status === 403) throw error;
+        if (signal?.aborted || attempt >= 5 || error?.name === "StorageFullError" || error?.status === 404 || error?.status === 403) throw error;
         await wait(1000 * 2 ** attempt);
         signal?.throwIfAborted();
       }
     }
+  }
+  /** Downloads bytes start..end, counting them as they arrive. */
+  async #fetch(path, start, end, signal) {
+    const stop = new AbortController();
+    const abort = () => stop.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    let timer = setTimeout(abort, STALL);
+    let got = 0;
+    try {
+      const response = await fetch(this.base.url(path), { headers: { range: `bytes=${start}-${end - 1}` }, signal: stop.signal });
+      if (response.status !== 206) {
+        const error = new Error(`Could not fetch ${path}: HTTP ${response.status}`);
+        error.name = "ModelSourceError"; error.status = response.ok ? undefined : response.status;
+        throw error;
+      }
+      const out = new Uint8Array(end - start);
+      const reader = response.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        clearTimeout(timer);
+        timer = setTimeout(abort, STALL);
+        if (got + value.length > out.length) throw new Error("fetch: too much data");
+        out.set(value, got);
+        got += value.length;
+        this.onBytes(value.length);
+      }
+      if (got !== out.length) throw new Error("fetch: piece ended early");
+      return out.buffer;
+    } catch (error) {
+      if (got) this.onBytes(-got);
+      stop.abort();
+      if (signal?.aborted) throw error;
+      if (error.name === "AbortError") { const slow = new Error("fetch: download stalled"); slow.name = "ModelSourceError"; throw slow; }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+  async #size(path, signal) {
+    if (!this.sizes.has(path)) this.sizes.set(path, (await this.stat(path, signal)).byteLength);
+    return this.sizes.get(path);
+  }
+  /** One 8 MB piece. `keep` false only makes sure it is saved. */
+  async #block(path, index, size, signal, keep) {
+    const key = `block:${path}#${index}`;
+    if (this.busy.has(key)) return this.busy.get(key);
+    const work = (async () => {
+      if (!keep && await (await caches.open(CACHE_NAME)).match(this.#url(key))) return undefined;
+      const hit = await this.#saved(key);
+      if (hit) return hit;
+      const start = index * BLOCK;
+      const data = await this.#retry(() => this.#fetch(path, start, Math.min(size, start + BLOCK), signal), signal);
+      await this.#save(key, data);
+      return data;
+    })();
+    this.busy.set(key, work);
+    try { return await work; } finally { this.busy.delete(key); }
   }
   async readText(path, signal) {
     const data = await this.#cached(`text:${path}`, async () =>
@@ -87,14 +159,53 @@ class StoredSource {
     return new TextDecoder().decode(data);
   }
   async readJson(path, signal) { return JSON.parse(await this.readText(path, signal)); }
-  readRange(path, start, end, signal) {
-    return this.#cached(`${path}@${start}-${end}`, () => this.#retry(() => this.base.readRange(path, start, end, signal), signal));
+  async readRange(path, start, end, signal) {
+    const whole = `${path}@${start}-${end}`; // also how older versions saved big reads
+    if (end - start < 1024 * 1024) return this.#cached(whole, () => this.#retry(() => this.#fetch(path, start, end, signal), signal));
+    const old = await this.#saved(whole);
+    if (old) return old;
+    const size = await this.#size(path, signal);
+    const first = Math.floor(start / BLOCK);
+    const last = Math.floor((end - 1) / BLOCK);
+    // Start on the next pieces too. They fail quietly here and are retried when needed.
+    for (let i = last + 1; i < first + AHEAD && i * BLOCK < size; i += 1) this.#block(path, i, size, signal, false).catch(() => {});
+    const out = new Uint8Array(end - start);
+    let next = first;
+    const worker = async () => {
+      while (next <= last) {
+        const i = next;
+        next += 1;
+        const data = new Uint8Array(await this.#block(path, i, size, signal, true) ?? await this.#block(path, i, size, signal, true));
+        const at = i * BLOCK;
+        const from = Math.max(start, at); const to = Math.min(end, at + data.length);
+        out.set(data.subarray(from - at, to - at), from - start);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(AHEAD, last - first + 1) }, worker));
+    return out.buffer;
   }
   async stat(path, signal) {
     const data = await this.#cached(`stat:${path}`, async () =>
       new TextEncoder().encode(JSON.stringify(await this.#retry(() => this.base.stat(path, signal), signal))).buffer);
     return JSON.parse(new TextDecoder().decode(data));
   }
+}
+
+/** Turns raw byte counts into "how much, how fast, how long". */
+function downloadMeter(onStatus) {
+  let total = readBytes();
+  let recent = [];
+  let shown = 0;
+  return (n) => {
+    total += n;
+    const now = performance.now();
+    recent.push([now, n]);
+    if (now - shown < 400) return;
+    shown = now;
+    recent = recent.filter(([t]) => now - t < 15000);
+    const span = Math.max(2000, now - recent[0][0]);
+    onStatus({ download: { bytes: total, speed: (recent.reduce((a, [, b]) => a + b, 0) / span) * 1000 } });
+  };
 }
 
 let session = null;
@@ -130,13 +241,15 @@ async function getSession() {
   return next;
 }
 
+const isLost = (error, current) => current?.lost || current?.gpuErrors.length > 0 || /device (was |is )?lost|mapAsync|out of memory/i.test(error?.message ?? "");
+
 function friendly(error, current) {
   if (error?.name === "StorageFullError") {
     return new Error(`Your browser ran out of space for the model. Free up about ${Math.ceil(MODEL_GB) + 1} GB on this computer and try again. What's already downloaded is saved.`);
   }
-  if (current?.lost || current?.gpuErrors.length) {
-    const detail = current.gpuErrors[0] ? ` (${current.gpuErrors[0].slice(0, 160)})` : "";
-    return new Error(`Your graphics chip ran out of memory or stopped. Close other tabs and apps, pick a shorter length, and try again.${detail}`);
+  if (isLost(error, current)) {
+    const detail = current?.gpuErrors[0] ? ` (${current.gpuErrors[0].slice(0, 160)})` : "";
+    return new Error(`Your graphics chip ran out of memory or stopped. Reload this page, close other tabs and apps, pick a shorter length, and try again. Your download is saved.${detail}`);
   }
   if (error?.status >= 400 && error.status < 500) {
     return new Error(`The site that hosts the model refused the download (error ${error.status}). Try again later.`);
@@ -176,12 +289,12 @@ export async function newWords(song, source, tools) {
   part.set(source.subarray(n + start, n + start + size), size);
   const from = song.from - start / 48000;
   const to = Math.min(song.to - start / 48000, size / 48000);
-  const out = await run(tools, (engine, common) => engine.repaintAudio({
+  const out = await run(tools, (engine, common) => { tools.onStatus({ stage: "Listening to the original", fraction: 0.01 }); return engine.repaintAudio({
     audio: part, sampleRate: 48000, channels: 2,
     prompt: song.prompt, lyrics: song.lyrics, language: song.languageCode, seed: song.seed,
     startSeconds: from, endSeconds: to, repaintMode: "balanced",
     ...common,
-  }));
+  }); });
   const pcm = source.slice();
   const m = out.pcm.length / 2;
   const fade = 2400;
@@ -215,7 +328,7 @@ export function newStyle(song, source, tools) {
 }
 
 async function run({ signal, onStatus }, work) {
-  onBytes = (n) => onStatus({ bytes: n });
+  onBytes = downloadMeter(onStatus);
   let current;
   try {
     if (navigator.storage?.persist) await navigator.storage.persist().catch(() => false);
@@ -247,7 +360,7 @@ async function run({ signal, onStatus }, work) {
     if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
     console.error(error, current?.gpuErrors);
     const out = friendly(error, current);
-    if (current?.lost || current?.gpuErrors.length) await dispose();
+    if (isLost(error, current)) await dispose();
     throw out;
   } finally {
     onBytes = () => {};

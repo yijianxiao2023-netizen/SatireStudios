@@ -5,7 +5,6 @@ import { encodeWav } from "./wav.js";
 import { wavToMp3 } from "./mp3.js";
 import { Player } from "./player.js";
 import { LANGUAGES, byName, askedFor, writtenIn, withoutLanguage } from "./languages.js";
-import { writeLyrics, writerReady, deleteWriter, WRITER_GB } from "./lyrics.js";
 import { EFFECTS, applyEffect } from "./fx.js";
 
 const $ = (id) => document.getElementById(id);
@@ -62,13 +61,8 @@ for (const name of ["Intro", "Verse", "Pre-Chorus", "Chorus", "Bridge", "Outro"]
 
 $("language").append(new Option("Auto", ""), ...LANGUAGES.map((l) => new Option(l.name, l.name)));
 /** Picked in the menu, else asked for in the description, else what the text is written in. */
-const autoLanguage = () => askedFor($("description").value) ?? ($("lyrics").value.trim() === written.text ? undefined : writtenIn($("lyrics").value)) ?? writtenIn($("description").value);
+const autoLanguage = () => askedFor($("description").value) ?? writtenIn($("lyrics").value) ?? writtenIn($("description").value);
 const songLanguage = () => byName($("language").value) ?? autoLanguage();
-
-// Lyrics the AI wrote are only good for the description they were written for.
-let written = { text: "", key: "" };
-const lyricsKey = () => [$("description").value.trim(), songLanguage()?.name].join("|");
-const ownLyrics = () => { const t = $("lyrics").value.trim(); return t === written.text && lyricsKey() !== written.key ? "" : t; };
 
 const STARTERS = [
   ["A bright summer road trip song", "Pop", "Happy"],
@@ -209,8 +203,6 @@ function refresh() {
   $("tempoOut").textContent = t === 55 ? "Auto" : `${t} BPM`;
   const guess = autoLanguage();
   $("language").options[0].text = guess ? `Auto (${guess.name})` : "Auto";
-  const empty = !ownLyrics();
-  const willWrite = isAi && empty && (words || !$("instrumental").checked);
   const note = $("modeNote");
   const wantsVocals = mode() === "instant" && askedFor($("description").value);
   note.hidden = !isAi && !wantsVocals;
@@ -221,16 +213,15 @@ function refresh() {
     else if (ready) note.append(`The model is saved on this computer (${gb(stored)} GB).`);
     else if (stored) note.append(`Download started: ${gb(stored)} of about ${ai.MODEL_GB} GB saved.`);
     else note.append(`Your first song downloads the model, about ${ai.MODEL_GB} GB. It downloads inside this page, not to your Downloads folder, and is saved for next time. You need about 8 GB of free space. Start with a short song.`);
-    if (support.ok && willWrite && !writerReady()) note.append(` Having lyrics written for you adds a one-time ${WRITER_GB} GB download.`);
     if (stored && !job) {
       const del = Object.assign(document.createElement("button"), { type: "button", className: "text", textContent: "Delete model" });
-      confirmTwice(del, `Delete ${gb(stored)} GB?`, async () => { await ai.deleteModel(); await deleteWriter().catch(() => {}); remember("satire.modelReady", "0"); refresh(); });
+      confirmTwice(del, `Delete ${gb(stored)} GB?`, async () => { await ai.deleteModel(); remember("satire.modelReady", "0"); refresh(); });
       note.append(del);
     }
   }
   note.classList.toggle("blocked", isAi && !support.ok && !support.checking);
-  $("make").disabled = $("write").disabled = Boolean(job);
-  $("make").textContent = job ? "Making your song..." : isAi && support.ok && !ready ? `Download model and ${isRemix ? "remix" : "make song"}` : isRemix ? "Make remix" : willWrite && support.ok ? "Write lyrics and make song" : "Make song";
+  $("make").disabled = Boolean(job);
+  $("make").textContent = job ? "Making your song..." : isAi && support.ok && !ready ? `Download model and ${isRemix ? "remix" : "make song"}` : isRemix ? "Make remix" : "Make song";
 }
 for (const r of document.querySelectorAll("[name=mode]")) r.addEventListener("change", () => {
   remember("satire.mode", mode());
@@ -255,7 +246,7 @@ function readForm() {
   const tempo = Number($("tempo").value);
   return {
     mode: mode(), description: $("description").value.trim(), genre: chosen("genres"), mood: chosen("moods"),
-    singer: chosen("singer"), voice: chosen("voice"), language: $("language").value, lyrics: ownLyrics(), instrumental: $("instrumental").checked,
+    singer: chosen("singer"), voice: chosen("voice"), language: $("language").value, lyrics: $("lyrics").value.trim(), instrumental: $("instrumental").checked,
     kind: kind(), effect: chosen("effects"), keep: Number($("keep").value), from: Number($("from").value), to: Number($("to").value),
     seconds: Number($("seconds").value), bpm: tempo === 55 ? 0 : tempo,
   };
@@ -293,7 +284,7 @@ function titleFor(s) {
 }
 
 // ---- Making songs ----
-async function make(settings, lyricsOnly = false) {
+async function make(settings) {
   if (job) return;
   showError("");
   const isRemix = settings.mode === "remix";
@@ -308,7 +299,9 @@ async function make(settings, lyricsOnly = false) {
     if (!support.ok) { showError(support.reason); return; }
   }
   const language = songLanguage();
-  const writes = lyricsOnly || (usesAi && !settings.instrumental && !settings.lyrics);
+  if (usesAi && !settings.instrumental && !settings.lyrics) {
+    showError(words ? "Write the new words for this part." : "Write some lyrics first, or turn on Instrumental."); $("lyrics").focus(); return;
+  }
   if (usesAi && !settings.description && !settings.genre && !settings.mood) {
     showError("Describe your song, or pick a genre or mood."); $("description").focus(); return;
   }
@@ -321,31 +314,33 @@ async function make(settings, lyricsOnly = false) {
   $("download").hidden = true;
   $("cancel").disabled = false;
   refresh();
-  const onStatus = ({ stage, fraction, bytes }) => {
+  // While pieces are arriving, show the download. Otherwise show the step.
+  let step = { stage: "Starting", fraction: 0 };
+  let lastPiece = 0;
+  let showStep;
+  const paint = (stage, fraction) => { $("stage").textContent = stage; $("fill").style.width = `${Math.min(100, fraction * 100)}%`; };
+  const onStatus = ({ stage, fraction, download }) => {
     if (abort.signal.aborted) return;
-    if (stage) $("stage").textContent = stage;
-    if (fraction !== undefined) $("fill").style.width = `${Math.round(fraction * 100)}%`;
-    if (bytes !== undefined) {
-      $("download").hidden = false;
-      $("download").textContent = `Downloading the model: ${gb(bytes)} of about ${ai.MODEL_GB} GB. Keep this tab open.`;
-    }
+    if (stage) step = { stage, fraction: fraction ?? step.fraction };
+    if (!download) { if (performance.now() - lastPiece > 4000) { $("download").hidden = true; paint(step.stage, step.fraction); } return; }
+    const { bytes, speed } = download;
+    const total = Math.max(ai.MODEL_GB * 1e9, bytes);
+    const minutes = (total - bytes) / Math.max(speed, 1) / 60;
+    const left = speed < 20000 ? "waiting for the internet" : minutes < 1.5 ? "about a minute left" : minutes < 90 ? `about ${Math.round(minutes)} minutes left` : `about ${(minutes / 60).toFixed(1)} hours left`;
+    lastPiece = performance.now();
+    $("download").hidden = false;
+    paint("Downloading the music model", bytes / total);
+    $("download").textContent = `${(bytes / 1e9).toFixed(2)} of about ${ai.MODEL_GB} GB, ${(speed / 1e6).toFixed(1)} MB per second, ${left}. Keep this tab open. You can cancel and continue later.`;
+    clearTimeout(showStep);
+    showStep = setTimeout(() => { if (job === abort) { $("download").hidden = true; paint(step.stage, step.fraction); } }, 30000);
   };
   $("fill").style.width = "0";
   $("stage").textContent = "Starting";
   try {
     wake = await navigator.wakeLock?.request("screen").catch(() => undefined);
-    if (writes) {
-      settings.lyrics = await writeLyrics({
-        description: settings.description, genre: settings.genre, mood: settings.mood, language: language ?? byName("English"),
-        seconds: words ? settings.to - settings.from : isRemix ? settings.to - settings.from : settings.seconds, part: words,
-      }, { signal: abort.signal, onStatus, onText: (text) => { $("lyrics").value = text; } });
-      $("lyrics").value = settings.lyrics;
-      written = { text: settings.lyrics, key: lyricsKey() };
-      if (lyricsOnly) return;
-    }
     const song = { ...settings, seed: newSeed() };
     // The alphabet of the actual words wins, so Russian words are never sung as Japanese.
-    const sung = song.instrumental ? undefined : (language?.code === "yue" ? language : writtenIn(song.lyrics)) ?? language ?? (writes ? byName("English") : undefined);
+    const sung = song.instrumental ? undefined : (language?.code === "yue" ? language : writtenIn(song.lyrics)) ?? language;
     song.languageCode = sung?.code ?? "unknown";
     // Ask the model for a performance, not a perfect one.
     song.prompt = [
@@ -371,6 +366,7 @@ async function make(settings, lyricsOnly = false) {
   } catch (error) {
     if (error.name !== "AbortError") showError(error.message);
   } finally {
+    clearTimeout(showStep);
     wake?.release().catch(() => {});
     job = null;
     $("working").hidden = true;
@@ -390,11 +386,6 @@ function peaksOf(pcm, n) {
   return out.map((x) => x / top);
 }
 $("make").addEventListener("click", () => make(readForm()));
-$("write").addEventListener("click", () => {
-  const s = readForm();
-  s.instrumental = false;
-  make(s, true);
-});
 $("cancel").addEventListener("click", () => { job?.abort(); $("stage").textContent = "Stopping"; $("cancel").disabled = true; });
 window.addEventListener("beforeunload", (e) => { if (job) e.preventDefault(); });
 
